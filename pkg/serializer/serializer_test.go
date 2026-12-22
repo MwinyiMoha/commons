@@ -1,522 +1,281 @@
-// serializer_test.go
 package serializer
 
 import (
+	"errors"
+	"os"
+	"strconv"
+	"sync"
 	"testing"
-	"time"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// Test structs for ObjectID conversion
-type ObjectIDSource struct {
-	ID primitive.ObjectID
+type source struct {
+	Name  string
+	Count int
+	ID    int
 }
 
-type ObjectIDDest struct {
-	ID string
+type dest struct {
+	Name  string
+	Count int
+	ID    string
 }
 
-// Test structs for UUID conversion
-type UUIDSource struct {
-	UserID uuid.UUID
+type initialismSource struct {
+	ID          string
+	WorkspaceID string
+	AppID       string
+	URL         string
+	APIKey      string
+	SMSURL      string
 }
 
-type UUIDDest struct {
-	UserID string
+type protoStyleInitialismDest struct {
+	Id          string
+	WorkspaceId string
+	AppId       string
+	Url         string
+	ApiKey      string
+	SmsUrl      string
 }
 
-// Test structs for pgtype.UUID conversion
-type PgUUIDSource struct {
-	ID pgtype.UUID
+type protoStyleInitialismSource struct {
+	Id          string
+	WorkspaceId string
+	AppId       string
+	Url         string
+	ApiKey      string
+	SmsUrl      string
 }
 
-type PgUUIDDest struct {
-	ID string
+type internalInitialismDest struct {
+	ID          string
+	WorkspaceID string
+	AppID       string
+	URL         string
+	APIKey      string
+	SMSURL      string
 }
 
-// Test structs for Timestamp conversion
-type TimeSource struct {
-	CreatedAt  time.Time
-	UpdatedAt  *time.Time
-	OptionalAt *time.Time
+type semanticRenameSource struct {
+	ObjectKey string
 }
 
-type TimeDest struct {
-	CreatedAt  *timestamppb.Timestamp
-	UpdatedAt  *timestamppb.Timestamp
-	OptionalAt *timestamppb.Timestamp
+type semanticRenameDest struct {
+	StorageKey string
 }
 
-// Test structs for combined conversions
-type ComplexSource struct {
-	ID        primitive.ObjectID
-	UserID    uuid.UUID
-	Name      string
-	CreatedAt time.Time
-	UpdatedAt *time.Time
-	Count     int
+func TestSerializerBuildOptionExplicitlyDisablesCaseSensitiveMatching(t *testing.T) {
+	source, err := os.ReadFile("serializer.go")
+	require.NoError(t, err)
+	assert.Contains(t, string(source), "CaseSensitive: false", "serializer should make case-insensitive copier matching explicit")
 }
 
-type ComplexDest struct {
-	ID        string
-	UserID    string
-	Name      string
-	CreatedAt *timestamppb.Timestamp
-	UpdatedAt *timestamppb.Timestamp
-	Count     int
+func TestSerializeReturnsNilForNilSource(t *testing.T) {
+	s := New()
+
+	got, err := Serialize[source, dest](s, nil)
+	require.NoError(t, err)
+	assert.Nil(t, got)
 }
 
-func TestObjectIDConversion(t *testing.T) {
+func TestSerializeCopiesInternalInitialismsToProtoStyleCasing(t *testing.T) {
+	s := New()
+	src := &initialismSource{
+		ID:          "id-1",
+		WorkspaceID: "workspace-1",
+		AppID:       "app-1",
+		URL:         "https://example.test/file",
+		APIKey:      "api-key",
+		SMSURL:      "https://sms.example.test/callback",
+	}
 
-	t.Run("ObjectID To String", func(t *testing.T) {
-		s := New()
-		objectID := primitive.NewObjectID()
-
-		src := &ObjectIDSource{
-			ID: objectID,
-		}
-
-		dst, err := Serialize[ObjectIDSource, ObjectIDDest](s, src)
-
-		require.NoError(t, err)
-		require.NotNil(t, dst)
-		assert.Equal(t, objectID.Hex(), dst.ID)
-	})
-
-	t.Run("String To ObjectID", func(t *testing.T) {
-		s := New()
-		objectID := primitive.NewObjectID()
-
-		src := &ObjectIDDest{
-			ID: objectID.Hex(),
-		}
-
-		dst, err := Serialize[ObjectIDDest, ObjectIDSource](s, src)
-
-		require.NoError(t, err)
-		require.NotNil(t, dst)
-		assert.Equal(t, objectID, dst.ID)
-	})
-
-	t.Run("Invalid ObjectID Hex", func(t *testing.T) {
-		s := New()
-
-		src := &ObjectIDDest{
-			ID: "invalid-hex-string",
-		}
-
-		dst, err := Serialize[ObjectIDDest, ObjectIDSource](s, src)
-
-		assert.Error(t, err)
-		assert.Nil(t, dst)
-		assert.Contains(t, err.Error(), "invalid ObjectID")
-	})
+	got, err := Serialize[initialismSource, protoStyleInitialismDest](s, src)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "id-1", got.Id)
+	assert.Equal(t, "workspace-1", got.WorkspaceId)
+	assert.Equal(t, "app-1", got.AppId)
+	assert.Equal(t, "https://example.test/file", got.Url)
+	assert.Equal(t, "api-key", got.ApiKey)
+	assert.Equal(t, "https://sms.example.test/callback", got.SmsUrl)
 }
 
-func TestUUIDConversion(t *testing.T) {
+func TestSerializeCopiesProtoStyleCasingToInternalInitialisms(t *testing.T) {
+	s := New()
+	src := &protoStyleInitialismSource{
+		Id:          "id-1",
+		WorkspaceId: "workspace-1",
+		AppId:       "app-1",
+		Url:         "https://example.test/file",
+		ApiKey:      "api-key",
+		SmsUrl:      "https://sms.example.test/callback",
+	}
 
-	t.Run("UUID To String", func(t *testing.T) {
-		s := New()
-		uid := uuid.New()
-
-		src := &UUIDSource{
-			UserID: uid,
-		}
-
-		dst, err := Serialize[UUIDSource, UUIDDest](s, src)
-
-		require.NoError(t, err)
-		require.NotNil(t, dst)
-		assert.Equal(t, uid.String(), dst.UserID)
-	})
-
-	t.Run("String To UUID", func(t *testing.T) {
-		s := New()
-		uid := uuid.New()
-
-		src := &UUIDDest{
-			UserID: uid.String(),
-		}
-
-		dst, err := Serialize[UUIDDest, UUIDSource](s, src)
-
-		require.NoError(t, err)
-		require.NotNil(t, dst)
-		assert.Equal(t, uid, dst.UserID)
-	})
-
-	t.Run("Invalid UUID String", func(t *testing.T) {
-		s := New()
-
-		src := &UUIDDest{
-			UserID: "not-a-valid-uuid",
-		}
-
-		dst, err := Serialize[UUIDDest, UUIDSource](s, src)
-
-		assert.Error(t, err)
-		assert.Nil(t, dst)
-		assert.Contains(t, err.Error(), "invalid UUID")
-	})
+	got, err := Serialize[protoStyleInitialismSource, internalInitialismDest](s, src)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "id-1", got.ID)
+	assert.Equal(t, "workspace-1", got.WorkspaceID)
+	assert.Equal(t, "app-1", got.AppID)
+	assert.Equal(t, "https://example.test/file", got.URL)
+	assert.Equal(t, "api-key", got.APIKey)
+	assert.Equal(t, "https://sms.example.test/callback", got.SMSURL)
 }
 
-func TestPgUUIDConversion(t *testing.T) {
+func TestSerializeDoesNotTreatSemanticRenamesAsCaseDifferences(t *testing.T) {
+	s := New()
+	src := &semanticRenameSource{ObjectKey: "objects/logo.png"}
 
-	t.Run("pgtype.UUID To String", func(t *testing.T) {
-		s := New()
-		uid := uuid.New()
-
-		src := &PgUUIDSource{
-			ID: pgtype.UUID{Bytes: uid, Valid: true},
-		}
-
-		dst, err := Serialize[PgUUIDSource, PgUUIDDest](s, src)
-
-		require.NoError(t, err)
-		require.NotNil(t, dst)
-		assert.Equal(t, uid.String(), dst.ID)
-	})
-
-	t.Run("Invalid pgtype.UUID To Empty String", func(t *testing.T) {
-		s := New()
-
-		src := &PgUUIDSource{
-			ID: pgtype.UUID{Valid: false},
-		}
-
-		dst, err := Serialize[PgUUIDSource, PgUUIDDest](s, src)
-
-		require.NoError(t, err)
-		require.NotNil(t, dst)
-		assert.Equal(t, "", dst.ID)
-	})
-
-	t.Run("String To pgtype.UUID", func(t *testing.T) {
-		s := New()
-		uid := uuid.New()
-
-		src := &PgUUIDDest{
-			ID: uid.String(),
-		}
-
-		dst, err := Serialize[PgUUIDDest, PgUUIDSource](s, src)
-
-		require.NoError(t, err)
-		require.NotNil(t, dst)
-		assert.Equal(t, uid, uuid.UUID(dst.ID.Bytes))
-		assert.True(t, dst.ID.Valid)
-	})
-
-	t.Run("Invalid UUID String", func(t *testing.T) {
-		s := New()
-
-		src := &PgUUIDDest{
-			ID: "not-a-valid-uuid",
-		}
-
-		dst, err := Serialize[PgUUIDDest, PgUUIDSource](s, src)
-
-		assert.Error(t, err)
-		assert.Nil(t, dst)
-		assert.Contains(t, err.Error(), "invalid UUID")
-	})
+	got, err := Serialize[semanticRenameSource, semanticRenameDest](s, src)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Empty(t, got.StorageKey, "case-insensitive matching should not map semantic renames like ObjectKey to StorageKey")
 }
 
-func TestTimestampConversion(t *testing.T) {
-
-	t.Run("Time To Timestamp", func(t *testing.T) {
-		s := New()
-		now := time.Now()
-		updatedAt := time.Now().Add(1 * time.Hour)
-
-		src := &TimeSource{
-			CreatedAt:  now,
-			UpdatedAt:  &updatedAt,
-			OptionalAt: nil,
+func TestSerializeAppliesExplicitConverter(t *testing.T) {
+	s := New()
+	s.RegisterConverter(int(0), "", func(src any) (any, error) {
+		v, ok := src.(int)
+		if !ok {
+			return nil, errors.New("invalid int")
 		}
-
-		dst, err := Serialize[TimeSource, TimeDest](s, src)
-
-		require.NoError(t, err)
-		require.NotNil(t, dst)
-		require.NotNil(t, dst.CreatedAt)
-		require.NotNil(t, dst.UpdatedAt)
-		assert.Nil(t, dst.OptionalAt)
-
-		// Compare timestamps (allowing for minor precision differences)
-		assert.Equal(t, now.Unix(), dst.CreatedAt.Seconds)
-		assert.InDelta(t, now.Nanosecond(), dst.CreatedAt.Nanos, 1000)
-
-		assert.Equal(t, updatedAt.Unix(), dst.UpdatedAt.Seconds)
-		assert.InDelta(t, updatedAt.Nanosecond(), dst.UpdatedAt.Nanos, 1000)
+		return strconv.Itoa(v), nil
 	})
 
+	src := &source{Name: "alpha", Count: 3, ID: 42}
+
+	got, err := Serialize[source, dest](s, src)
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	assert.Equal(t, "alpha", got.Name)
+	assert.Equal(t, 3, got.Count)
+	assert.Equal(t, "42", got.ID)
 }
 
-func TestSerialize(t *testing.T) {
-
-	t.Run("Nil Source", func(t *testing.T) {
-		s := New()
-
-		dst, err := Serialize[ComplexSource, ComplexDest](s, nil)
-
-		require.NoError(t, err)
-		assert.Nil(t, dst)
+func TestSerializeWrapsConverterFailure(t *testing.T) {
+	s := New()
+	s.RegisterConverter(int(0), "", func(_ any) (any, error) {
+		return nil, errors.New("boom")
 	})
 
-	t.Run("Complex Object", func(t *testing.T) {
-		s := New()
+	src := &source{Name: "alpha", Count: 3, ID: 42}
 
-		objectID := primitive.NewObjectID()
-		uid := uuid.New()
-		now := time.Now()
-		updatedAt := time.Now().Add(2 * time.Hour)
-
-		src := &ComplexSource{
-			ID:        objectID,
-			UserID:    uid,
-			Name:      "John Doe",
-			CreatedAt: now,
-			UpdatedAt: &updatedAt,
-			Count:     42,
-		}
-
-		dst, err := Serialize[ComplexSource, ComplexDest](s, src)
-
-		require.NoError(t, err)
-		require.NotNil(t, dst)
-
-		// Verify all conversions
-		assert.Equal(t, objectID.Hex(), dst.ID)
-		assert.Equal(t, uid.String(), dst.UserID)
-		assert.Equal(t, "John Doe", dst.Name)
-		assert.Equal(t, 42, dst.Count)
-
-		require.NotNil(t, dst.CreatedAt)
-		assert.Equal(t, now.Unix(), dst.CreatedAt.Seconds)
-
-		require.NotNil(t, dst.UpdatedAt)
-		assert.Equal(t, updatedAt.Unix(), dst.UpdatedAt.Seconds)
-	})
-
+	got, err := Serialize[source, dest](s, src)
+	require.Error(t, err)
+	assert.Nil(t, got)
+	assert.Contains(t, err.Error(), "unable to serialize object")
+	assert.Contains(t, err.Error(), "boom")
 }
 
-func TestSerializeSlice(t *testing.T) {
-
-	t.Run("Empty Slice", func(t *testing.T) {
-		s := New()
-
-		src := []*ObjectIDSource{}
-
-		dst, err := SerializeSlice[ObjectIDSource, ObjectIDDest](s, src)
-
-		require.NoError(t, err)
-		assert.Empty(t, dst)
-		assert.NotNil(t, dst)
-	})
-
-	t.Run("Complex Types", func(t *testing.T) {
-		s := New()
-
-		now := time.Now()
-		items := []*ComplexSource{
-			{
-				ID:        primitive.NewObjectID(),
-				UserID:    uuid.New(),
-				Name:      "Alice",
-				CreatedAt: now,
-				Count:     1,
-			},
-			{
-				ID:        primitive.NewObjectID(),
-				UserID:    uuid.New(),
-				Name:      "Bob",
-				CreatedAt: now.Add(1 * time.Hour),
-				Count:     2,
-			},
-		}
-
-		dst, err := SerializeSlice[ComplexSource, ComplexDest](s, items)
-
-		require.NoError(t, err)
-		require.Len(t, dst, 2)
-
-		assert.Equal(t, items[0].ID.Hex(), dst[0].ID)
-		assert.Equal(t, items[0].UserID.String(), dst[0].UserID)
-		assert.Equal(t, "Alice", dst[0].Name)
-		assert.Equal(t, 1, dst[0].Count)
-
-		assert.Equal(t, items[1].ID.Hex(), dst[1].ID)
-		assert.Equal(t, items[1].UserID.String(), dst[1].UserID)
-		assert.Equal(t, "Bob", dst[1].Name)
-		assert.Equal(t, 2, dst[1].Count)
-	})
-
-	t.Run("Simple Types", func(t *testing.T) {
-		s := New()
-
-		objectID1 := primitive.NewObjectID()
-		objectID2 := primitive.NewObjectID()
-		objectID3 := primitive.NewObjectID()
-
-		src := []*ObjectIDSource{
-			{ID: objectID1},
-			nil,
-			{ID: objectID2},
-			{ID: objectID3},
-		}
-
-		dst, err := SerializeSlice[ObjectIDSource, ObjectIDDest](s, src)
-
-		require.NoError(t, err)
-		require.Len(t, dst, 4)
-
-		assert.Equal(t, objectID1.Hex(), dst[0].ID)
-		assert.Nil(t, dst[1])
-		assert.Equal(t, objectID2.Hex(), dst[2].ID)
-		assert.Equal(t, objectID3.Hex(), dst[3].ID)
-	})
-
-	t.Run("Serialization Error", func(t *testing.T) {
-		s := New()
-
-		src := []*ObjectIDDest{
-			{
-				ID: "not-valid-oid",
-			},
-		}
-
-		dst, err := SerializeSlice[ObjectIDDest, ObjectIDSource](s, src)
-		require.Error(t, err)
-		assert.Len(t, dst, 0)
-	})
+func TestSerializeSliceReturnsEmptySliceForEmptyInput(t *testing.T) {
+	s := New()
+	got, err := SerializeSlice[source, dest](s, []*source{})
+	require.NoError(t, err)
+	assert.NotNil(t, got)
+	assert.Empty(t, got)
 }
 
-func TestSerializer(t *testing.T) {
-
-	t.Run("Register Custom Converter", func(t *testing.T) {
-		type Status int
-		const (
-			StatusActive Status = iota
-			StatusInactive
-		)
-
-		type SourceWithEnum struct {
-			Name   string
-			Status Status
+func TestSerializeSlicePreservesOrderAndNilEntries(t *testing.T) {
+	s := New()
+	s.RegisterConverter(int(0), "", func(src any) (any, error) {
+		v, ok := src.(int)
+		if !ok {
+			return nil, errors.New("invalid int")
 		}
+		return strconv.Itoa(v), nil
+	})
 
-		type DestWithString struct {
-			Name   string
-			Status string
+	in := []*source{
+		{Name: "first", Count: 1, ID: 10},
+		nil,
+		{Name: "third", Count: 3, ID: 30},
+	}
+
+	got, err := SerializeSlice[source, dest](s, in)
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	require.NotNil(t, got[0])
+	assert.Nil(t, got[1])
+	require.NotNil(t, got[2])
+
+	assert.Equal(t, "first", got[0].Name)
+	assert.Equal(t, "10", got[0].ID)
+	assert.Equal(t, "third", got[2].Name)
+	assert.Equal(t, "30", got[2].ID)
+}
+
+func TestSerializeSliceWrapsErrorWithItemIndex(t *testing.T) {
+	s := New()
+	s.RegisterConverter(int(0), "", func(src any) (any, error) {
+		v, ok := src.(int)
+		if !ok {
+			return nil, errors.New("invalid int")
 		}
+		if v == 99 {
+			return nil, errors.New("bad id")
+		}
+		return strconv.Itoa(v), nil
+	})
 
-		s := New()
+	in := []*source{
+		{Name: "ok", Count: 1, ID: 10},
+		{Name: "bad", Count: 2, ID: 99},
+	}
 
-		// Register custom converter for Status -> string
-		s.RegisterConverter(
-			Status(0), // source type example
-			"",        // destination type example
-			func(src any) (any, error) {
-				if status, ok := src.(Status); ok {
-					switch status {
-					case StatusActive:
-						return "active", nil
-					case StatusInactive:
-						return "inactive", nil
-					default:
-						return "unknown", nil
+	got, err := SerializeSlice[source, dest](s, in)
+	require.Error(t, err)
+	assert.Nil(t, got)
+	assert.Contains(t, err.Error(), "failed to serialize slice item 1")
+	assert.Contains(t, err.Error(), "bad id")
+}
+
+func TestSerializerConcurrentRegisterAndSerialize(t *testing.T) {
+	s := New()
+	const workers = 12
+	const iterations = 100
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*iterations)
+
+	for i := 0; i < workers; i++ {
+		i := i
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < iterations; j++ {
+				s.RegisterConverter(int(0), "", func(src any) (any, error) {
+					v, ok := src.(int)
+					if !ok {
+						return nil, errors.New("invalid int")
 					}
+					return strconv.Itoa(v), nil
+				})
+
+				input := &source{
+					Name:  "worker",
+					Count: j,
+					ID:    i*iterations + j,
 				}
-				return nil, assert.AnError
-			},
-		)
 
-		src := &SourceWithEnum{
-			Name:   "Test",
-			Status: StatusActive,
-		}
-
-		dst, err := Serialize[SourceWithEnum, DestWithString](s, src)
-
-		require.NoError(t, err)
-		require.NotNil(t, dst)
-		assert.Equal(t, "Test", dst.Name)
-		assert.Equal(t, "active", dst.Status)
-	})
-
-	t.Run("Converter Caching", func(t *testing.T) {
-		s := New()
-
-		// First serialization - should build option
-		src1 := &ObjectIDSource{ID: primitive.NewObjectID()}
-		dst1, err := Serialize[ObjectIDSource, ObjectIDDest](s, src1)
-		require.NoError(t, err)
-		require.NotNil(t, dst1)
-
-		// Second serialization - should use cached option
-		src2 := &ObjectIDSource{ID: primitive.NewObjectID()}
-		dst2, err := Serialize[ObjectIDSource, ObjectIDDest](s, src2)
-		require.NoError(t, err)
-		require.NotNil(t, dst2)
-
-		// Register new converter - should invalidate cache
-		s.RegisterConverter(
-			int(0),
-			"",
-			func(src any) (any, error) {
-				return "converted", nil
-			},
-		)
-
-		// Third serialization - should rebuild option with new converter
-		src3 := &ObjectIDSource{ID: primitive.NewObjectID()}
-		dst3, err := Serialize[ObjectIDSource, ObjectIDDest](s, src3)
-		require.NoError(t, err)
-		require.NotNil(t, dst3)
-	})
-
-}
-
-func Benchmark(b *testing.B) {
-	b.Run("Object Serialization", func(b *testing.B) {
-		s := New()
-
-		src := &ComplexSource{
-			ID:        primitive.NewObjectID(),
-			UserID:    uuid.New(),
-			Name:      "Benchmark User",
-			CreatedAt: time.Now(),
-			Count:     100,
-		}
-
-		for b.Loop() {
-			_, _ = Serialize[ComplexSource, ComplexDest](s, src)
-		}
-	})
-
-	b.Run("Slice Serialization", func(b *testing.B) {
-		s := New()
-
-		items := make([]*ComplexSource, 100)
-		for i := 0; i < 100; i++ {
-			items[i] = &ComplexSource{
-				ID:        primitive.NewObjectID(),
-				UserID:    uuid.New(),
-				Name:      "User",
-				CreatedAt: time.Now(),
-				Count:     i,
+				out, err := Serialize[source, dest](s, input)
+				if err != nil {
+					errCh <- err
+					continue
+				}
+				if out == nil || out.ID == "" {
+					errCh <- errors.New("missing serialized id")
+				}
 			}
-		}
+		}()
+	}
 
-		for b.Loop() {
-			_, _ = SerializeSlice[ComplexSource, ComplexDest](s, items)
-		}
-	})
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		require.NoError(t, err)
+	}
 }

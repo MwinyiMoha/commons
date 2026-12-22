@@ -2,8 +2,6 @@ package logging
 
 import (
 	"context"
-
-	"go.uber.org/zap"
 )
 
 type loggerKey struct{}
@@ -49,7 +47,7 @@ func LoggerFromContext(ctx context.Context) *Logger {
 
 	traceID := TraceIDFromContext(ctx)
 	if traceID != "" {
-		return l.With(zap.String("trace_id", traceID))
+		return l.With(String("trace_id", traceID))
 	}
 
 	return l

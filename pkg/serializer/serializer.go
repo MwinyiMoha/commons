@@ -2,14 +2,9 @@ package serializer
 
 import (
 	"sync"
-	"time"
 
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jinzhu/copier"
 	"github.com/mwinyimoha/commons/pkg/errors"
-	"go.mongodb.org/mongo-driver/bson/primitive"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 type ConverterFunc func(src any) (any, error)
@@ -27,15 +22,13 @@ type Serializer struct {
 	dirty      bool
 }
 
-// New creates a serializer instance with commonly used converters
+// New creates a serializer instance with no built-in converters.
+// Projects can register their own converters at composition boundaries.
 func New() *Serializer {
-	s := &Serializer{
+	return &Serializer{
 		converters: make([]converter, 0),
 		dirty:      true,
 	}
-
-	s.registerDefaults()
-	return s
 }
 
 // RegisterConverter adds a custom converter to handle project-specific conversions
@@ -58,123 +51,6 @@ func (s *Serializer) addConverter(srcType, dstType any, fn ConverterFunc) {
 	s.dirty = true
 }
 
-func (s *Serializer) registerDefaults() {
-
-	// ObjectID -> string
-	s.addConverter(
-		primitive.ObjectID{},
-		"",
-		func(src any) (any, error) {
-			if val, ok := src.(primitive.ObjectID); ok {
-				return val.Hex(), nil
-			}
-			return nil, errors.NewErrorf(errors.Internal, "failed to convert ObjectID to string")
-		},
-	)
-
-	// string -> ObjectID
-	s.addConverter(
-		"",
-		primitive.ObjectID{},
-		func(src any) (any, error) {
-			if str, ok := src.(string); ok {
-				objectID, err := primitive.ObjectIDFromHex(str)
-				if err != nil {
-					return nil, errors.WrapError(err, errors.InvalidArgument, "invalid ObjectID: %s", str)
-				}
-				return objectID, nil
-			}
-			return nil, errors.NewErrorf(errors.Internal, "failed to convert string to ObjectID")
-		},
-	)
-
-	// pgtype.UUID -> string
-	s.addConverter(
-		pgtype.UUID{},
-		"",
-		func(src any) (any, error) {
-			if val, ok := src.(pgtype.UUID); ok {
-				if !val.Valid {
-					return "", nil
-				}
-				return val.String(), nil
-			}
-			return nil, errors.NewErrorf(errors.Internal, "failed to convert pgtype.UUID to string")
-		},
-	)
-
-	// string -> pgtype.UUID
-	s.addConverter(
-		"",
-		pgtype.UUID{},
-		func(src any) (any, error) {
-			if str, ok := src.(string); ok {
-				uid, err := uuid.Parse(str)
-				if err != nil {
-					return nil, errors.WrapError(err, errors.InvalidArgument, "invalid UUID: %s", str)
-				}
-				return pgtype.UUID{Bytes: uid, Valid: true}, nil
-			}
-			return nil, errors.NewErrorf(errors.Internal, "failed to convert string to pgtype.UUID")
-		},
-	)
-
-	// UUID -> string
-	s.addConverter(
-		uuid.UUID{},
-		"",
-		func(src any) (any, error) {
-			if val, ok := src.(uuid.UUID); ok {
-				return val.String(), nil
-			}
-			return nil, errors.NewErrorf(errors.Internal, "failed to convert UUID to string")
-		},
-	)
-
-	// string -> UUID
-	s.addConverter(
-		"",
-		uuid.UUID{},
-		func(src any) (any, error) {
-			if str, ok := src.(string); ok {
-				uid, err := uuid.Parse(str)
-				if err != nil {
-					return nil, errors.WrapError(err, errors.InvalidArgument, "invalid UUID string: %s", str)
-				}
-				return uid, nil
-			}
-			return nil, errors.NewErrorf(errors.Internal, "failed to convert string to UUID")
-		},
-	)
-
-	// time.Time -> *timestamppb.Timestamp
-	s.addConverter(
-		time.Time{},
-		&timestamppb.Timestamp{},
-		func(src any) (any, error) {
-			if t, ok := src.(time.Time); ok {
-				return timestamppb.New(t), nil
-			}
-			return nil, errors.NewErrorf(errors.Internal, "failed to convert time.Time to Timestamp")
-		},
-	)
-
-	// *time.Time -> *timestamppb.Timestamp
-	s.addConverter(
-		&time.Time{},
-		&timestamppb.Timestamp{},
-		func(src any) (any, error) {
-			if tp, ok := src.(*time.Time); ok {
-				if tp == nil {
-					return (*timestamppb.Timestamp)(nil), nil
-				}
-				return timestamppb.New(*tp), nil
-			}
-			return nil, errors.NewErrorf(errors.Internal, "failed to convert *time.Time to Timestamp")
-		},
-	)
-}
-
 func (s *Serializer) buildOption() copier.Option {
 	converters := make([]copier.TypeConverter, 0, len(s.converters))
 
@@ -187,9 +63,10 @@ func (s *Serializer) buildOption() copier.Option {
 	}
 
 	return copier.Option{
-		IgnoreEmpty: false,
-		DeepCopy:    true,
-		Converters:  converters,
+		IgnoreEmpty:   false,
+		CaseSensitive: false,
+		DeepCopy:      true,
+		Converters:    converters,
 	}
 }
 

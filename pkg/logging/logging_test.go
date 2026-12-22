@@ -4,32 +4,37 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
-
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 )
 
-// newTestLogger creates a logger that writes to a buffer for testing.
-func newTestLogger(buf *bytes.Buffer, level zapcore.Level) *Logger {
-	encoderCfg := zap.NewProductionEncoderConfig()
-	encoderCfg.TimeKey = ""
+func newTestLogger(t *testing.T, level string) (*Logger, *bytes.Buffer) {
+	t.Helper()
 
-	core := zapcore.NewCore(
-		zapcore.NewJSONEncoder(encoderCfg),
-		zapcore.AddSync(buf),
-		level,
-	)
-
-	return &Logger{zap: zap.New(core)}
+	buf := &bytes.Buffer{}
+	logger, err := NewWithWriters(level, buf, buf)
+	if err != nil {
+		t.Fatalf("failed to create logger: %v", err)
+	}
+	return logger, buf
 }
 
-func TestNew_ValidLevels(t *testing.T) {
+func decodeSingleLogEntry(t *testing.T, buf *bytes.Buffer) map[string]any {
+	t.Helper()
+
+	var logEntry map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &logEntry); err != nil {
+		t.Fatalf("failed to parse log output: %v", err)
+	}
+	return logEntry
+}
+
+func TestNewValidLevels(t *testing.T) {
 	levels := []string{"debug", "info", "warn", "error", "dpanic", "panic", "fatal"}
 
 	for _, level := range levels {
 		t.Run(level, func(t *testing.T) {
-			logger, err := New(level)
+			logger, err := NewWithWriters(level, &bytes.Buffer{}, &bytes.Buffer{})
 			if err != nil {
 				t.Fatalf("New(%q) returned error: %v", level, err)
 			}
@@ -41,23 +46,30 @@ func TestNew_ValidLevels(t *testing.T) {
 	}
 }
 
-func TestNew_InvalidLevel(t *testing.T) {
-	_, err := New("invalid")
+func TestNewWithLevelInvalidLevel(t *testing.T) {
+	_, err := NewWithLevel("invalid")
 	if err == nil {
-		t.Fatal("New(\"invalid\") should return error")
+		t.Fatal("NewWithLevel(\"invalid\") should return error")
 	}
 }
 
-func TestLogger_Info(t *testing.T) {
-	buf := &bytes.Buffer{}
-	logger := newTestLogger(buf, zapcore.InfoLevel)
-
-	logger.Info("test message", zap.String("key", "value"))
-
-	var logEntry map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &logEntry); err != nil {
-		t.Fatalf("failed to parse log output: %v", err)
+func TestNewDefaultLevel(t *testing.T) {
+	logger, err := New()
+	if err != nil {
+		t.Fatalf("New() returned error: %v", err)
 	}
+	if logger == nil {
+		t.Fatalf("New() returned nil logger")
+	}
+	_ = logger.Sync()
+}
+
+func TestLoggerInfo(t *testing.T) {
+	logger, buf := newTestLogger(t, "info")
+
+	logger.Info("test message", String("key", "value"))
+
+	logEntry := decodeSingleLogEntry(t, buf)
 
 	if logEntry["msg"] != "test message" {
 		t.Errorf("msg = %q, want %q", logEntry["msg"], "test message")
@@ -70,48 +82,36 @@ func TestLogger_Info(t *testing.T) {
 	}
 }
 
-func TestLogger_Debug(t *testing.T) {
-	buf := &bytes.Buffer{}
-	logger := newTestLogger(buf, zapcore.DebugLevel)
+func TestLoggerDebug(t *testing.T) {
+	logger, buf := newTestLogger(t, "debug")
 
 	logger.Debug("debug message")
 
-	var logEntry map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &logEntry); err != nil {
-		t.Fatalf("failed to parse log output: %v", err)
-	}
+	logEntry := decodeSingleLogEntry(t, buf)
 
 	if logEntry["level"] != "debug" {
 		t.Errorf("level = %q, want %q", logEntry["level"], "debug")
 	}
 }
 
-func TestLogger_Warn(t *testing.T) {
-	buf := &bytes.Buffer{}
-	logger := newTestLogger(buf, zapcore.WarnLevel)
+func TestLoggerWarn(t *testing.T) {
+	logger, buf := newTestLogger(t, "warn")
 
 	logger.Warn("warning message")
 
-	var logEntry map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &logEntry); err != nil {
-		t.Fatalf("failed to parse log output: %v", err)
-	}
+	logEntry := decodeSingleLogEntry(t, buf)
 
 	if logEntry["level"] != "warn" {
 		t.Errorf("level = %q, want %q", logEntry["level"], "warn")
 	}
 }
 
-func TestLogger_Error(t *testing.T) {
-	buf := &bytes.Buffer{}
-	logger := newTestLogger(buf, zapcore.ErrorLevel)
+func TestLoggerError(t *testing.T) {
+	logger, buf := newTestLogger(t, "error")
 
-	logger.Error("error message", zap.Error(context.DeadlineExceeded))
+	logger.Error("error message", ErrorField(context.DeadlineExceeded))
 
-	var logEntry map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &logEntry); err != nil {
-		t.Fatalf("failed to parse log output: %v", err)
-	}
+	logEntry := decodeSingleLogEntry(t, buf)
 
 	if logEntry["level"] != "error" {
 		t.Errorf("level = %q, want %q", logEntry["level"], "error")
@@ -121,26 +121,21 @@ func TestLogger_Error(t *testing.T) {
 	}
 }
 
-func TestLogger_With(t *testing.T) {
-	buf := &bytes.Buffer{}
-	logger := newTestLogger(buf, zapcore.InfoLevel)
+func TestLoggerWith(t *testing.T) {
+	logger, buf := newTestLogger(t, "info")
 
-	childLogger := logger.With(zap.String("service", "test-service"))
+	childLogger := logger.With(String("service", "test-service"))
 	childLogger.Info("test message")
 
-	var logEntry map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &logEntry); err != nil {
-		t.Fatalf("failed to parse log output: %v", err)
-	}
+	logEntry := decodeSingleLogEntry(t, buf)
 
 	if logEntry["service"] != "test-service" {
 		t.Errorf("service = %q, want %q", logEntry["service"], "test-service")
 	}
 }
 
-func TestWithLogger_FromContext(t *testing.T) {
-	buf := &bytes.Buffer{}
-	logger := newTestLogger(buf, zapcore.InfoLevel)
+func TestWithLoggerFromContext(t *testing.T) {
+	logger, buf := newTestLogger(t, "info")
 
 	ctx := WithLogger(context.Background(), logger)
 
@@ -156,7 +151,7 @@ func TestWithLogger_FromContext(t *testing.T) {
 	}
 }
 
-func TestFromContext_NoLogger(t *testing.T) {
+func TestFromContextNoLogger(t *testing.T) {
 	ctx := context.Background()
 
 	retrieved := FromContext(ctx)
@@ -165,7 +160,7 @@ func TestFromContext_NoLogger(t *testing.T) {
 	}
 }
 
-func TestWithTraceID_TraceIDFromContext(t *testing.T) {
+func TestWithTraceIDTraceIDFromContext(t *testing.T) {
 	traceID := "abc-123-xyz"
 	ctx := WithTraceID(context.Background(), traceID)
 
@@ -175,7 +170,7 @@ func TestWithTraceID_TraceIDFromContext(t *testing.T) {
 	}
 }
 
-func TestTraceIDFromContext_NoTraceID(t *testing.T) {
+func TestTraceIDFromContextNoTraceID(t *testing.T) {
 	ctx := context.Background()
 
 	retrieved := TraceIDFromContext(ctx)
@@ -184,9 +179,8 @@ func TestTraceIDFromContext_NoTraceID(t *testing.T) {
 	}
 }
 
-func TestLoggerFromContext_WithTraceID(t *testing.T) {
-	buf := &bytes.Buffer{}
-	logger := newTestLogger(buf, zapcore.InfoLevel)
+func TestLoggerFromContextWithTraceID(t *testing.T) {
+	logger, buf := newTestLogger(t, "info")
 
 	ctx := WithLogger(context.Background(), logger)
 	ctx = WithTraceID(ctx, "trace-123")
@@ -198,19 +192,15 @@ func TestLoggerFromContext_WithTraceID(t *testing.T) {
 
 	enrichedLogger.Info("traced message")
 
-	var logEntry map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &logEntry); err != nil {
-		t.Fatalf("failed to parse log output: %v", err)
-	}
+	logEntry := decodeSingleLogEntry(t, buf)
 
 	if logEntry["trace_id"] != "trace-123" {
 		t.Errorf("trace_id = %q, want %q", logEntry["trace_id"], "trace-123")
 	}
 }
 
-func TestLoggerFromContext_WithoutTraceID(t *testing.T) {
-	buf := &bytes.Buffer{}
-	logger := newTestLogger(buf, zapcore.InfoLevel)
+func TestLoggerFromContextWithoutTraceID(t *testing.T) {
+	logger, buf := newTestLogger(t, "info")
 
 	ctx := WithLogger(context.Background(), logger)
 
@@ -221,21 +211,44 @@ func TestLoggerFromContext_WithoutTraceID(t *testing.T) {
 
 	retrieved.Info("no trace message")
 
-	var logEntry map[string]any
-	if err := json.Unmarshal(buf.Bytes(), &logEntry); err != nil {
-		t.Fatalf("failed to parse log output: %v", err)
-	}
+	logEntry := decodeSingleLogEntry(t, buf)
 
 	if _, exists := logEntry["trace_id"]; exists {
 		t.Error("trace_id should not be present when not set in context")
 	}
 }
 
-func TestLoggerFromContext_NoLogger(t *testing.T) {
+func TestLoggerFromContextNoLogger(t *testing.T) {
 	ctx := context.Background()
 
 	retrieved := LoggerFromContext(ctx)
 	if retrieved != nil {
 		t.Error("LoggerFromContext should return nil when no logger in context")
+	}
+}
+
+func TestFieldConstructors(t *testing.T) {
+	logger, buf := newTestLogger(t, "info")
+	logger.Info(
+		"field constructors",
+		String("service", "billing"),
+		Bool("healthy", true),
+		Int("retries", 2),
+		Any("attrs", map[string]string{"k": "v"}),
+		ErrorField(errors.New("boom")),
+	)
+
+	logEntry := decodeSingleLogEntry(t, buf)
+	if logEntry["service"] != "billing" {
+		t.Errorf("service = %v, want billing", logEntry["service"])
+	}
+	if logEntry["healthy"] != true {
+		t.Errorf("healthy = %v, want true", logEntry["healthy"])
+	}
+	if logEntry["retries"] != float64(2) {
+		t.Errorf("retries = %v, want 2", logEntry["retries"])
+	}
+	if logEntry["error"] != "boom" {
+		t.Errorf("error = %v, want boom", logEntry["error"])
 	}
 }
