@@ -1,7 +1,13 @@
-test:
-	go test -v -cover ./...
+.PHONY: install test tidy
 
 install:
-	go mod download
+	@echo "Downloading Go modules..."
+	@go mod download
 
-.PHONY: test install
+test:
+	@echo "Running package tests..."
+	@go test -v -cover ./...
+
+tidy:
+	@echo "Syncronizing dependencies..."
+	@go mod tidy
